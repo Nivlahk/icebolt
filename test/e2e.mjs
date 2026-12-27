@@ -1521,4 +1521,187 @@ await test('foreign-key fields render as a dropdown of the other table, kept fre
   assert.ok(req.options[0].disabled && req.required);
 });
 
+// ─────────────────────────────────────────────── 12. files changed outside the app
+console.log('Forged and altered files');
+{
+  const { IceboltTamperedError, createSeenStore, seenConcerns, createIceboltApp } = await import('../dist/index.js');
+  const { tableParts } = await import('../dist/schema/verify.js');
+  const PASS = 'correct horse battery';
+  const primary = (drive) => drive.live('primary')[0];
+  const clientFor = (drv) => { ensureSchema(drv, bundleOf(c1)); return new IceboltClient(drv, Object.fromEntries(c1.schema.tables.map((tb) => [tb.name, { primaryKey: tb.primaryKey, columns: Object.fromEntries(tb.columns.map((c) => [c.name, { kind: c.kind, nullable: c.nullable, hasDefault: c.hasDefault, generated: c.generated, ...(c.enumValues ? { enumValues: c.enumValues } : {}) }])) }]))); };
+  const push = (sync, bytes, key = PASS) => sync.push('tok', { bytes, encryption: key ? { mode: 'passphrase', key } : { mode: 'none' } });
+
+  await test('a plain database swapped in for an encrypted one is refused, with or without the passphrase', async () => {
+    const drive = createMockDrive();
+    await push(mk(drive), v1Database().export());
+    const good = primary(drive).content;
+    const forged = v1Database();
+    forged.exec("UPDATE tasks SET title = 'forged'; INSERT OR REPLACE INTO __icebolt_meta VALUES ('user:storage', '{\"encryption\":\"none\"}');");
+    primary(drive).content = forged.export();
+    for (const key of [null, PASS]) await assert.rejects(mk(drive).pull('tok', key), (e) => e instanceof IceboltSyncError && e.code === 'tampered' && /Manage versions/.test(e.message));
+    primary(drive).content = good; // restoring the earlier version recovers
+    assert.equal((await mk(drive).pull('tok', PASS)).encrypted, true);
+  });
+
+  await test('turning encryption off (and on) through the app still opens normally', async () => {
+    const drive = createMockDrive();
+    const sync = mk(drive);
+    await push(sync, v1Database().export());
+    await push(sync, v1Database().export(), null);
+    assert.equal((await mk(drive).pull('tok', null)).encrypted, false);
+    await push(sync, v1Database().export());
+    assert.equal((await mk(drive).pull('tok', PASS)).encrypted, true);
+  });
+
+  await test('triggers, views and virtual tables are refused before anything runs', () => {
+    for (const [sql, what] of [
+      ["CREATE TRIGGER evil AFTER INSERT ON tasks BEGIN UPDATE tasks SET notes = 'x'; END;", /trigger named "evil"/],
+      ['CREATE VIEW peek AS SELECT * FROM tasks;', /view named "peek"/],
+      ["CREATE TRIGGER __icebolt_meta_t AFTER UPDATE ON __icebolt_meta BEGIN DELETE FROM tasks; END;", /trigger/],
+    ]) {
+      for (const target of [c1, c3]) {
+        const drv = v1Database();
+        drv.exec(sql);
+        const before = drv.export();
+        assert.throws(() => ensureSchema(drv, bundleOf(target)), (e) => e instanceof IceboltTamperedError && what.test(e.message));
+        assert.deepEqual(drv.export(), before, 'untouched');
+      }
+    }
+  });
+
+  await test('weakened table rules are refused even though the schema hash still matches', () => {
+    const weaken = (from, to) => {
+      const src = compileSchema(V1).sqlMigration;
+      assert.ok(src.includes(from), from);
+      const drv = createSqlJsDriver(new SQL.Database());
+      drv.exec(src.replace(from, to));
+      return drv;
+    };
+    for (const [from, to] of [
+      [`CHECK ("status" IN ('todo', 'done'))`, ''],
+      [`CHECK ("status" IN ('todo', 'done'))`, `CHECK ("status" IN ('todo', 'done', '<img src=x>'))`],
+      [`CHECK (length("title") <= 140)`, `CHECK (length("title") <= 140 OR 1)`],
+      [' ON DELETE CASCADE', ''],
+      [`  "notes" TEXT`, `  "notes" TEXT DEFAULT 'planted'`],
+    ]) assert.throws(() => ensureSchema(weaken(from, to), bundleOf(c1)), (e) => e instanceof IceboltTamperedError && /"tasks" were altered/.test(e.message), to);
+  });
+
+  await test('rows that break the rules are refused', () => {
+    const drv = v1Database();
+    drv.exec("PRAGMA ignore_check_constraints = ON; UPDATE tasks SET status = '<b>x</b>' WHERE id = 1;");
+    const reopened = createSqlJsDriver(new SQL.Database(drv.export()));
+    assert.throws(() => ensureSchema(reopened, bundleOf(c1)), (e) => e instanceof IceboltTamperedError && /CHECK constraint/.test(e.message));
+  });
+
+  await test('no false alarms: every upgrade path reopens, and so does a file with an added index or table', () => {
+    const c4 = compileSchema(V4, { previous: c3.lock, allowDrop: ['tasks.due_on'] });
+    const all = [c1, c2, c3, c4];
+    for (let mask = 0; mask < 8; mask++) {
+      let drv = v1Database();
+      for (const c of all.slice(1).filter((_, i) => mask & (1 << i))) {
+        assert.equal(ensureSchema(drv, bundleOf(c)).status, 'migrated');
+        drv = createSqlJsDriver(new SQL.Database(drv.export()));
+        assert.equal(ensureSchema(drv, bundleOf(c)).status, 'opened');
+      }
+    }
+    const drv = v1Database();
+    drv.exec('CREATE INDEX mine ON tasks(notes); CREATE TABLE my_notes(x); ANALYZE;');
+    assert.equal(ensureSchema(drv, bundleOf(c1)).status, 'opened');
+  });
+
+  await test('no false alarms: renaming a column used inside a written check', () => {
+    const a = compileSchema("Table t {\n id integer [pk, increment]\n old_name integer [not null, default: 0]\n flag boolean [not null, default: false]\n}");
+    const b = compileSchema("Table t {\n id integer [pk, increment]\n new_name integer [not null, default: 0, note: '@renamed-from: old_name']\n is_on boolean [not null, default: false, note: '@renamed-from: flag']\n}", { previous: a.lock });
+    const drv = createSqlJsDriver(new SQL.Database());
+    ensureSchema(drv, bundleOf(a));
+    assert.equal(ensureSchema(drv, bundleOf(b)).status, 'migrated');
+    assert.equal(ensureSchema(drv, bundleOf(b)).status, 'opened');
+    assert.notDeepEqual(tableParts(`CREATE TABLE a ("x" TEXT DEFAULT 'a, b')`), tableParts(`CREATE TABLE a ("x" TEXT DEFAULT 'a,b')`), 'string contents count');
+  });
+
+  await test('save counter: travels inside the file, survives failed pushes, never marks the database dirty', async () => {
+    const cl = clientFor(v1Database());
+    const p1 = await buildPushPayload(cl, { getEncryptionKey: () => PASS, schemaMeta: {} });
+    const p2 = await buildPushPayload(cl, { getEncryptionKey: () => PASS, schemaMeta: {} });
+    assert.deepEqual([p1.saveNumber, p2.saveNumber, cl.isDirty], [1, 2, false]);
+    assert.equal(clientFor(createSqlJsDriver(new SQL.Database(p2.bytes))).saveNumber, 2);
+  });
+
+  await test('seen store: flags an older copy and removed encryption; tolerates broken storage', () => {
+    const mem = new Map();
+    const store = createSeenStore('a', { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) });
+    assert.equal(store.get('__proto__'), null);
+    store.set('f', { encrypted: true, saveNumber: 7 });
+    assert.deepEqual(seenConcerns(store.get('f'), { encrypted: true, saveNumber: 7 }), []);
+    assert.deepEqual(seenConcerns(store.get('f'), { encrypted: true, saveNumber: 6 }), ['older-copy']);
+    assert.deepEqual(seenConcerns(store.get('f'), { encrypted: false, saveNumber: 9 }), ['encryption-removed']);
+    assert.deepEqual(seenConcerns(store.get('other device'), { encrypted: false, saveNumber: 0 }), []);
+    mem.set('icebolt:seen:a', '{broken');
+    assert.equal(store.get('f'), null);
+    const blocked = createSeenStore('a', { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } });
+    blocked.set('f', { encrypted: true, saveNumber: 1 });
+    assert.equal(blocked.get('f'), null);
+  });
+
+  await test('app shell end to end: connect, save, roll the file back, get asked, decline or accept', async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('<div id="m"></div>', { url: 'https://example.org/' });
+    const w = dom.window;
+    w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event('close')); };
+    const drive = createMockDrive();
+    const saved = {};
+    const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true }); };
+    set('window', w); set('document', w.document); set('HTMLDialogElement', w.HTMLDialogElement); set('localStorage', w.localStorage); set('fetch', drive.fetch);
+    set('google', { accounts: { oauth2: { initTokenClient: (cfg) => ({ requestAccessToken: () => queueMicrotask(() => cfg.callback({ access_token: 'tok', expires_in: 3600, scope: DRIVE_FILE_SCOPE })) }), hasGrantedAllScopes: () => true, revoke: (_t, d) => d?.() } } });
+    try {
+      const until = async (f) => { for (let i = 0; i < 400; i++) { const v = f(); if (v) return v; await new Promise((r) => setTimeout(r, 10)); } throw new Error('timed out'); };
+      const click = async (label) => (await until(() => [...w.document.querySelectorAll('dialog button')].find((b) => b.textContent === label))).click();
+      const errors = [];
+      const start = async () => {
+        const mount = w.document.createElement('div');
+        w.document.body.append(mount);
+        const app = createIceboltApp({ appId: 'demo-app', appName: 'Demo', clientId: '123-abc.apps.googleusercontent.com', open: (d) => clientFor(d), schemaMeta: {}, sqlite: async () => SQL, mount, onReady() {}, notify: (m, k) => errors.push([k, m]) });
+        await app.ready;
+        return app;
+      };
+      const app = await start();
+      const c = app.connect();
+      await click('Plain file');
+      assert.equal(await c, true, JSON.stringify(errors));
+      await until(() => primary(drive));
+      const older = primary(drive).content;
+      app.client.table('projects').insert({ name: 'newer' });
+      await app.disconnect(); // flushes
+      const newer = primary(drive).content;
+      assert.notDeepEqual(newer, older);
+
+      const same = await start();
+      assert.equal(await same.connect(), true, 'no question when nothing is wrong');
+      await same.disconnect();
+
+      primary(drive).content = older;
+      const again = await start();
+      const no = again.connect();
+      await click('Don’t open it');
+      assert.equal(await no, false);
+      assert.equal(again.connected, false);
+      const yes = again.connect();
+      await click('Open the older copy');
+      assert.equal(await yes, true);
+      await again.disconnect();
+
+      const evil = createSqlJsDriver(new SQL.Database(primary(drive).content));
+      evil.exec('CREATE TRIGGER evil AFTER INSERT ON projects BEGIN DELETE FROM projects; END;');
+      primary(drive).content = evil.export();
+      const last = await start();
+      assert.equal(await last.connect(), false);
+      assert.ok(errors.some(([k, m]) => k === 'error' && /trigger named "evil"/.test(m)), JSON.stringify(errors));
+    } finally {
+      for (const [k, d] of Object.entries(saved)) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k];
+      w.close();
+    }
+  });
+}
+
 console.log(`\n${passed} tests passed.`);

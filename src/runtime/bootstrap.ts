@@ -1,5 +1,6 @@
 import { IceboltMigrationError, planMigration, type MigrationPlan, type SchemaHistoryEntry, type SchemaSnapshot } from '../schema/migrate.js';
 import { schemaMetaSql } from '../schema/sql.js';
+import { assertNoActiveContent, assertStructure } from '../schema/verify.js';
 import type { SqliteDriver } from './driver.js';
 import { IceboltSchemaMismatchError, IceboltSchemaTooNewError } from './errors.js';
 
@@ -87,10 +88,12 @@ export function applyMigration(driver: SqliteDriver, plan: MigrationPlan): void 
  * - empty database → create the schema;
  * - same schema → open as-is;
  * - older schema of this app → upgrade it in place (one transaction, rolled back on any failure);
- * - newer schema, or a database from another app → refuse, never rewriting user data.
+ * - newer schema, or a database from another app → refuse, never rewriting user data;
+ * - triggers, views, altered table rules or rule-breaking rows → refuse (the file was changed outside the app).
  */
 export function ensureSchema(driver: SqliteDriver, bundle: MigrationBundle): SchemaOpenResult {
   const current = bundle.snapshot?.version ?? 1;
+  assertNoActiveContent(driver); // first: triggers would fire during the steps below
   const tables = driver.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'", []);
   const names = tables.map((r) => String(r['name']));
 
@@ -108,6 +111,7 @@ export function ensureSchema(driver: SqliteDriver, bundle: MigrationBundle): Sch
   const storedSnapshot = parseSnapshot(meta(driver, 'schema_snapshot'));
 
   if (storedHash === bundle.schemaHash) {
+    assertStructure(driver, bundle.snapshot?.schema ?? null, bundle.snapshot?.strict ?? true);
     // Databases created before snapshots existed get one now, so later upgrades can diff from it.
     if (!storedSnapshot && bundle.snapshot) {
       for (const sql of schemaMetaSql(bundle.snapshot.hash, bundle.snapshot.version, JSON.stringify(bundle.snapshot))) driver.exec(sql);
@@ -121,10 +125,11 @@ export function ensureSchema(driver: SqliteDriver, bundle: MigrationBundle): Sch
   if (!bundle.snapshot) throw new IceboltSchemaMismatchError(bundle.schemaHash, storedHash);
 
   const from =
-    storedSnapshot && storedSnapshot.hash === storedHash
-      ? storedSnapshot
-      : storedHash && bundle.history?.[storedHash]
-        ? bundle.history[storedHash]!
+    // The app's own history first: the snapshot inside the file is only as trustworthy as the file.
+    storedHash && bundle.history && Object.prototype.hasOwnProperty.call(bundle.history, storedHash)
+      ? bundle.history[storedHash]!
+      : storedSnapshot && storedSnapshot.hash === storedHash
+        ? storedSnapshot
         : null;
   if (!from) {
     // Unknown schema: either made by a newer version of this app, or something else entirely.
@@ -133,9 +138,11 @@ export function ensureSchema(driver: SqliteDriver, bundle: MigrationBundle): Sch
   }
   if (from.version > current) throw new IceboltSchemaTooNewError(from.version, current);
 
+  assertStructure(driver, from.schema, from.strict);
   const plan = planMigration(from, bundle.snapshot);
   const backup = driver.export();
   applyMigration(driver, plan);
+  assertStructure(driver, bundle.snapshot.schema, bundle.snapshot.strict);
   return {
     status: 'migrated',
     fromVersion: from.version,

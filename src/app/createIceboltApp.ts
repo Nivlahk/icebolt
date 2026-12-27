@@ -23,9 +23,10 @@ import { createSqlJsDriver, type SqlJsDatabaseLike, type SqliteDriver } from '..
 import { IceboltSchemaMismatchError, IceboltSchemaTooNewError } from '../runtime/errors.js';
 import { bindAutoSync, type SyncableClient } from '../sync/bind.js';
 import { GoogleDriveSyncManager, IceboltSyncError, type SyncEvent } from '../sync/GoogleDriveSyncManager.js';
+import { createSeenStore, seenConcerns } from '../sync/seen.js';
 import { DATA_CUSTODY_STATEMENT, readStorageSettings, writeStorageSettings, type StorageSettings } from '../sync/settings.js';
 import { renderStorageSettings } from '../ui/settingsPanel.js';
-import { askPassphrase, chooseStorage, el, newPassphrase } from './dialogs.js';
+import { askPassphrase, chooseStorage, confirmConcern, el, newPassphrase } from './dialogs.js';
 import { injectStyles } from './styles.js';
 
 type Migrated = Extract<SchemaOpenResult, { status: 'migrated' }>;
@@ -76,6 +77,8 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
   if (options.styles ?? true) injectStyles();
   const auth = options.clientId ? new GoogleDriveAuth({ clientId: options.clientId }) : null;
   const notify = options.notify ?? ((m: string, kind: 'info' | 'error') => (kind === 'error' ? window.alert(m) : undefined));
+
+  const seen = createSeenStore(options.appId);
 
   let SQL: SqlJsLike | null = null;
   let client: C | null = null;
@@ -204,6 +207,9 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
     if (pulled) {
       if (client?.isDirty && !window.confirm('You already have saved data in Google Drive. Open it? What you did here before connecting will be replaced.')) return false;
       target = options.open(createSqlJsDriver(new SQL!.Database(pulled.bytes)), { onMigrated: (r) => (migrated = r) });
+      const now = { encrypted: pulled.encrypted, saveNumber: target.saveNumber ?? 0 };
+      for (const concern of seenConcerns(seen.get(pulled.file.id), now)) if (!(await confirmConcern(concern))) return false;
+      seen.set(pulled.file.id, now);
     } else {
       const choice = await chooseStorage(options.appName);
       if (!choice) return false;
@@ -215,6 +221,9 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
     linkAuthToSync(auth!, s);
     bindAutoSync(target, s, { getAccessToken: auth!.getAccessToken, getEncryptionKey: () => passphrase, schemaMeta: options.schemaMeta, appLabel: options.appName });
     s.subscribe(onSync);
+    s.subscribe((e) => {
+      if (e.type === 'pushed') seen.set(e.file.id, { encrypted: e.encrypted, saveNumber: e.saveNumber ?? 0 });
+    });
     sync = s;
     setStatus('Connected to your Google Drive.');
     if (target !== client) activate(target);

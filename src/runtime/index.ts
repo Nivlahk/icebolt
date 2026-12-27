@@ -23,6 +23,7 @@ export {
   type SqliteDriver,
 } from './driver.js';
 export { applyMigration, ensureSchema, type BootstrapOutcome, type MigrationBundle, type SchemaOpenResult } from './bootstrap.js';
+export { IceboltTamperedError } from '../schema/verify.js';
 export { executeAction, type ActionResult } from './actions.js';
 export { IceboltQueryError, IceboltSchemaMismatchError, IceboltSchemaTooNewError, IceboltValidationError } from './errors.js';
 export {

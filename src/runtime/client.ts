@@ -466,6 +466,21 @@ export class IceboltClient<DB extends DatabaseShape<DB>> {
     return typeof v === 'string' ? v : null;
   }
 
+  /** How many times this database has been prepared for saving. Travels inside the file. */
+  get saveNumber(): number {
+    const v = this.#driver.all(`SELECT "value" FROM "__icebolt_meta" WHERE "key" = 'save_number'`, [])[0]?.['value'];
+    const n = typeof v === 'string' ? Number(v) : 0;
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+  }
+
+  /** Count one more save, just before exporting. Not a user edit: leaves `isDirty` and `revision` alone. */
+  bumpSaveNumber(): number {
+    if (this.#txDepth > 0) throw new IceboltQueryError('cannot export during a transaction');
+    const next = this.saveNumber + 1;
+    this.#driver.run(`INSERT OR REPLACE INTO "__icebolt_meta" ("key", "value") VALUES ('save_number', ?)`, [String(next)]);
+    return next;
+  }
+
   /** Write an app-level setting. Counts as a mutation (marks dirty, schedules sync). */
   setMeta(key: string, value: string): void {
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(key)) throw new IceboltQueryError(`invalid meta key '${key}'`);

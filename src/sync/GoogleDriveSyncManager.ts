@@ -25,7 +25,7 @@ const SQLITE_MAGIC = new TextEncoder().encode('SQLite format 3\0');
 
 export type SyncState = 'idle' | 'pulling' | 'scheduled' | 'pushing' | 'backoff' | 'error' | 'disposed';
 
-export type SyncErrorCode = 'auth' | 'rate-limit' | 'conflict' | 'not-found' | 'forbidden' | 'network' | 'timeout' | 'http' | 'crypto';
+export type SyncErrorCode = 'auth' | 'rate-limit' | 'conflict' | 'not-found' | 'forbidden' | 'network' | 'timeout' | 'http' | 'crypto' | 'tampered';
 
 export class IceboltSyncError extends Error {
   readonly code: SyncErrorCode;
@@ -73,12 +73,14 @@ export interface PushRequest {
    * `null` moves any existing copies to the Drive trash, `undefined` leaves them alone.
    */
   exports?: ExportFile[] | null;
+  /** The database's save counter, echoed in the `pushed` event. */
+  saveNumber?: number;
 }
 
 export type SyncEvent =
   | { type: 'state'; state: SyncState; previous: SyncState }
   | { type: 'pulled'; file: RemoteFileInfo | null; bytes: number; encrypted: boolean | null }
-  | { type: 'pushed'; file: RemoteFileInfo; bytes: number; encrypted: boolean }
+  | { type: 'pushed'; file: RemoteFileInfo; bytes: number; encrypted: boolean; saveNumber: number | null }
   | { type: 'exports'; uploaded: number; unchanged: number; trashed: number }
   | { type: 'revisions-purged'; deleted: number; failed: number }
   | { type: 'progress'; direction: 'download'; loaded: number; total: number | null }
@@ -347,6 +349,14 @@ export class GoogleDriveSyncManager {
       let bytes: Uint8Array;
       let encrypted: boolean;
       if (isPlainSqlite(raw)) {
+        // Content and tag are always written together, and only this app can write the tag. Accepting a
+        // plain file here would let anyone who can edit the file skip the passphrase altogether.
+        if (file.encrypted === true) {
+          throw new IceboltSyncError(
+            'tampered',
+            'this file should be encrypted, but its contents were replaced with an unencrypted database, so it was not opened. In Google Drive, "Manage versions" on the file lets you go back to an earlier copy',
+          );
+        }
         bytes = raw;
         encrypted = false;
       } else {
@@ -410,7 +420,7 @@ export class GoogleDriveSyncManager {
       }
       if (inDrive) file = await this.#moveInto(accessToken, file, parents[0]!);
       this.#remote = { known: true, fileId: file.id, revision: revisionOf(file) };
-      this.#emit({ type: 'pushed', file, bytes: body.byteLength, encrypted });
+      this.#emit({ type: 'pushed', file, bytes: body.byteLength, encrypted, saveNumber: request.saveNumber ?? null });
 
       if (encrypted && target?.encrypted === false && this.#o.purgePlaintextRevisions) {
         await this.#purgeOlderRevisions(accessToken, file);

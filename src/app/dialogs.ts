@@ -1,4 +1,5 @@
 /** Small, accessible <dialog>-based prompts used by the app shell. textContent only, never innerHTML. */
+import type { SeenConcern } from '../sync/seen.js';
 import type { StorageSettings } from '../sync/settings.js';
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: Array<Node | string>): HTMLElementTagNameMap[K] {
@@ -97,4 +98,27 @@ export async function newPassphrase(message: string): Promise<string | null> {
     { value: 'ok', label: 'Encrypt', primary: true },
   ], (v) => (v === 'ok' ? newPassphraseProblem(p1.input.value, p2.input.value) : null));
   return ok === 'ok' ? p1.input.value : null;
+}
+
+const CONCERNS: Record<SeenConcern, { title: string; body: string; go: string }> = {
+  'older-copy': {
+    title: 'This is an older copy',
+    body: 'Your file in Google Drive is older than the one this browser last saw. That is expected if you restored an earlier version. If you didn’t, someone else may have changed the file.',
+    go: 'Open the older copy',
+  },
+  'encryption-removed': {
+    title: 'Encryption was turned off',
+    body: 'Your file was encrypted when this browser last saw it, and now it isn’t. That is expected if you turned encryption off on another device. If you didn’t, someone else may have replaced the file.',
+    go: 'I turned it off; open it',
+  },
+};
+
+/** Something about the file changed that could be the user or could be somebody else. Only the user knows. */
+export async function confirmConcern(concern: SeenConcern): Promise<boolean> {
+  const c = CONCERNS[concern];
+  const choice = await modal(c.title, [el('p', { textContent: c.body })], [
+    { value: 'stop', label: 'Don’t open it', primary: true },
+    { value: 'go', label: c.go },
+  ]);
+  return choice === 'go';
 }

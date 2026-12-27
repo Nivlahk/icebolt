@@ -25,6 +25,7 @@ export {
   type KdfParams,
 } from './crypto.js';
 export { bindAutoSync, buildPushPayload, type AutoSyncOptions, type SyncableClient } from './bind.js';
+export { createSeenStore, seenConcerns, type SeenConcern, type SeenRecord, type SeenStore } from './seen.js';
 export { buildNdjsonExports, type ExportFile, type ExportQuery, type ExportableClient } from './export.js';
 export {
   DATA_CUSTODY_STATEMENT,

@@ -8,6 +8,9 @@ export interface SyncableClient extends SettingsStore, ExportableClient {
   readonly revision: number;
   readonly isDirty: boolean;
   export(): Uint8Array;
+  /** Present on `IceboltClient`: lets devices notice when an older copy is put back. */
+  readonly saveNumber?: number;
+  bumpSaveNumber?(): number;
   markClean(upToRevision?: number): void;
   onChange(listener: () => void): () => void;
 }
@@ -29,6 +32,7 @@ export interface AutoSyncOptions {
 export async function buildPushPayload(client: SyncableClient, options: Pick<AutoSyncOptions, 'getEncryptionKey' | 'schemaMeta' | 'appLabel'>): Promise<PushPayload> {
   const settings = readStorageSettings(client);
   const revision = client.revision;
+  const saveNumber = client.bumpSaveNumber?.();
   const bytes = client.export();
 
   let encryption: PushPayload['encryption'];
@@ -43,6 +47,7 @@ export async function buildPushPayload(client: SyncableClient, options: Pick<Aut
   return {
     bytes,
     encryption,
+    ...(saveNumber === undefined ? {} : { saveNumber }),
     exports: settings.readableExport === 'ndjson' ? buildNdjsonExports(client, options.schemaMeta, options.appLabel ?? 'app') : null,
     commit: () => client.markClean(revision),
   };

@@ -50,6 +50,33 @@ bq mk --external_table_definition=notes_def.json mydataset.notes
 
 PBKDF2-SHA256 (600,000 iterations, per-file random salt) derives a non-extractable AES-256-GCM key; every write uses a fresh 96-bit IV. The 38-byte header (magic `ICEB`, version, KDF parameters, salt, IV) is authenticated as additional data, so it can't be altered. Iteration counts outside 100k–10M are rejected on read. The passphrase lives only in memory; it is never stored or sent anywhere. Lose it and the data is gone; that is the point.
 
+## Files that were altered or replaced
+
+Strangers can't put a file in a user's Drive, and other apps can't set Icebolt's private tags. Someone who already has write access can still change the file: a hijacked Google account, a person the folder was shared with for editing, or another app with full Drive access. Icebolt treats the file as untrusted input every time it opens it.
+
+**Refused, nothing changed** (`IceboltTamperedError`, or `IceboltSyncError` with code `tampered`):
+
+- an unencrypted database where the file's private tag says it should be encrypted
+- triggers, views or virtual tables, which an app's schema never contains and which could run on the user's own saves
+- tables whose columns or constraints differ from the ones the app defines
+- a damaged database (`PRAGMA integrity_check`)
+
+An encrypted file altered by even one bit already fails to decrypt.
+
+**The user is asked**, because each has an innocent explanation:
+
+- *This is an older copy.* Every save raises a counter inside the database, and the browser remembers the last one it saw. Restoring an earlier Drive version triggers this too.
+- *Encryption was turned off* since this browser last opened the file.
+
+`createIceboltApp` does all of this. With your own UI the refusals still happen, but the two questions are yours to ask: use `createSeenStore(appId)` and `seenConcerns(...)` after opening, and update the record on open and on each `pushed` event.
+
+**What this doesn't do:**
+
+- Without a passphrase, someone with write access can change values inside a file and nothing will show it. Only encryption detects edited data.
+- The two questions rely on the browser's own record, so a new device, a cleared browser, or a deleted and recreated file gets no warning.
+- The owner can always edit their own data. A saved file is never proof of anything to a third party.
+- Contents are still user input. Render them as text, not HTML.
+
 ## Wiring it by hand
 
 `createIceboltApp` (what `icebolt init` sets up) covers the usual flow. If you want your own UI, the pieces are separate:
