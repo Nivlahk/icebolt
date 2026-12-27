@@ -81,6 +81,14 @@ export async function chooseStorage(appName: string): Promise<{ settings: Storag
     : { settings: { encryption: 'none', readableExport: 'none' }, passphrase: null };
 }
 
+/** First connection for an app that always encrypts: the only decision is the passphrase. */
+export async function newLibraryPassphrase(appName: string): Promise<{ settings: StorageSettings; passphrase: string } | null> {
+  const p = await newPassphrase(
+    `Your data goes in a “${appName}” folder in your own Google Drive, encrypted. Only your passphrase opens it: not Google, not this app's developer. If you lose it, the data is gone for good.`,
+  );
+  return p === null ? null : { settings: { encryption: 'passphrase', readableExport: 'none' }, passphrase: p };
+}
+
 export async function askPassphrase(message: string): Promise<string | null> {
   const p = passwordField('Passphrase', 'current-password');
   const ok = await modal('Unlock your data', [el('p', { textContent: message }), p.wrap], [

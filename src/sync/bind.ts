@@ -20,6 +20,8 @@ export interface AutoSyncOptions {
   getAccessToken: () => string | Promise<string>;
   /** The user's passphrase. Only consulted while the encryption setting is on. */
   getEncryptionKey?: () => string | null | Promise<string | null>;
+  /** Refuse to upload anything unencrypted, whatever the stored settings say. */
+  requireEncryption?: boolean;
   /** The generated `schemaMeta`; needed for readable copies. */
   schemaMeta: SchemaMeta;
   /** Human label used in the readable-copies README. Default "app". */
@@ -29,8 +31,11 @@ export interface AutoSyncOptions {
 }
 
 /** Build the push payload for the client's current state and storage settings. */
-export async function buildPushPayload(client: SyncableClient, options: Pick<AutoSyncOptions, 'getEncryptionKey' | 'schemaMeta' | 'appLabel'>): Promise<PushPayload> {
+export async function buildPushPayload(client: SyncableClient, options: Pick<AutoSyncOptions, 'getEncryptionKey' | 'requireEncryption' | 'schemaMeta' | 'appLabel'>): Promise<PushPayload> {
   const settings = readStorageSettings(client);
+  if (options.requireEncryption && (settings.encryption !== 'passphrase' || settings.readableExport !== 'none')) {
+    throw new IceboltSyncError('crypto', 'this app only saves encrypted data, but the storage settings ask for readable files; nothing was uploaded');
+  }
   const revision = client.revision;
   const saveNumber = client.bumpSaveNumber?.();
   const bytes = client.export();

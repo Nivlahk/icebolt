@@ -18,6 +18,8 @@ export interface RenderStorageSettingsOptions {
    * Turning encryption on should first make sure a passphrase is set.
    */
   onChange: (next: StorageSettings) => void | Promise<void>;
+  /** The app always encrypts: show the facts, with no switches that would leave data readable. */
+  encryptionRequired?: boolean;
   doc?: Document;
 }
 
@@ -138,6 +140,7 @@ export function renderStorageSettings(options: RenderStorageSettingsOptions): HT
   }
 
   renderSummary();
-  root.append(title, custody, encField, exportSet, summary);
+  if (options.encryptionRequired) root.append(title, custody, summary);
+  else root.append(title, custody, encField, exportSet, summary);
   return root;
 }

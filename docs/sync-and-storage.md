@@ -25,6 +25,8 @@ The app asks only for the `drive.file` scope: it can see the files it created an
 
 The first time a user connects, the app shell asks which they want. They can change it any time under **Storage → Storage settings**. The settings are stored inside the database itself, so they follow the user to every device.
 
+For apps whose data should never sit in Drive unencrypted, pass `requireEncryption: true` to `createIceboltApp`. The first connection then asks only for a passphrase, the panel has no plain-file or readable-copies switches, and anything unencrypted is refused at upload. A file that was saved unencrypted before is encrypted the next time it is opened, and its older readable versions are deleted from Drive.
+
 Developer access is deliberately **not** a setting: no code path sends data or tokens to the developer, so the panel states it as a fixed fact (`DATA_CUSTODY_STATEMENT`). That guarantee rests on the shipped client code; publishing your app's code is what lets users verify it.
 
 Turning encryption on also deletes the file's older Drive revisions, so unencrypted versions don't survive in version history (`purgePlaintextRevisions`, on by default). Readable copies are plaintext by design; the panel warns when they're on alongside encryption.

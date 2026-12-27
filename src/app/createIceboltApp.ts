@@ -26,7 +26,7 @@ import { GoogleDriveSyncManager, IceboltSyncError, type SyncEvent } from '../syn
 import { createSeenStore, seenConcerns } from '../sync/seen.js';
 import { DATA_CUSTODY_STATEMENT, readStorageSettings, writeStorageSettings, type StorageSettings } from '../sync/settings.js';
 import { renderStorageSettings } from '../ui/settingsPanel.js';
-import { askPassphrase, chooseStorage, confirmConcern, el, newPassphrase } from './dialogs.js';
+import { askPassphrase, chooseStorage, confirmConcern, el, newLibraryPassphrase, newPassphrase } from './dialogs.js';
 import { injectStyles } from './styles.js';
 
 type Migrated = Extract<SchemaOpenResult, { status: 'migrated' }>;
@@ -56,6 +56,11 @@ export interface IceboltAppOptions<C extends SyncableClient> {
   mount: HTMLElement;
   /** Called with the active database whenever it changes. */
   onReady: (client: C) => void;
+  /**
+   * Always encrypt: the user picks a passphrase, with no plain-file or readable-copy option.
+   * A file saved unencrypted earlier is encrypted the next time it is opened.
+   */
+  requireEncryption?: boolean;
   /** Inject the default styles (default true). */
   styles?: boolean;
   /** Show a short message to the user (default: the status line in the dropdown, plus alert for errors). */
@@ -77,6 +82,9 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
   if (options.styles ?? true) injectStyles();
   const auth = options.clientId ? new GoogleDriveAuth({ clientId: options.clientId }) : null;
   const notify = options.notify ?? ((m: string, kind: 'info' | 'error') => (kind === 'error' ? window.alert(m) : undefined));
+
+  const required = options.requireEncryption ?? false;
+  const ENCRYPTED: StorageSettings = { encryption: 'passphrase', readableExport: 'none' };
 
   const seen = createSeenStore(options.appId);
 
@@ -132,7 +140,7 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
       'details',
       { className: 'icebolt-settings', open: settingsOpen },
       el('summary', { textContent: 'Storage settings' }),
-      renderStorageSettings({ settings: readStorageSettings(client), onChange: (next) => changeSettings(next) }),
+      renderStorageSettings({ settings: readStorageSettings(client), encryptionRequired: required, onChange: (next) => changeSettings(next) }),
     );
     const disconnect = el('button', { type: 'button', className: 'icebolt-btn', textContent: 'Disconnect Google Drive', onclick: () => void app.disconnect() });
     panel.replaceChildren(status, settings, disconnect);
@@ -209,9 +217,18 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
       target = options.open(createSqlJsDriver(new SQL!.Database(pulled.bytes)), { onMigrated: (r) => (migrated = r) });
       const now = { encrypted: pulled.encrypted, saveNumber: target.saveNumber ?? 0 };
       for (const concern of seenConcerns(seen.get(pulled.file.id), now)) if (!(await confirmConcern(concern))) return false;
+      if (required) {
+        if (!pulled.encrypted) {
+          const p = await newPassphrase('Your saved data is not encrypted yet, and this app now encrypts everything. Choose a passphrase. If you lose it, nobody can recover your data.');
+          if (!p) return false;
+          passphrase = p;
+        }
+        const s0 = readStorageSettings(target);
+        if (s0.encryption !== 'passphrase' || s0.readableExport !== 'none') writeStorageSettings(target, ENCRYPTED);
+      }
       seen.set(pulled.file.id, now);
     } else {
-      const choice = await chooseStorage(options.appName);
+      const choice = required ? await newLibraryPassphrase(options.appName) : await chooseStorage(options.appName);
       if (!choice) return false;
       passphrase = choice.passphrase;
       target = client ?? openLocal();
@@ -219,7 +236,7 @@ export function createIceboltApp<C extends SyncableClient>(options: IceboltAppOp
     }
 
     linkAuthToSync(auth!, s);
-    bindAutoSync(target, s, { getAccessToken: auth!.getAccessToken, getEncryptionKey: () => passphrase, schemaMeta: options.schemaMeta, appLabel: options.appName });
+    bindAutoSync(target, s, { getAccessToken: auth!.getAccessToken, getEncryptionKey: () => passphrase, requireEncryption: required, schemaMeta: options.schemaMeta, appLabel: options.appName });
     s.subscribe(onSync);
     s.subscribe((e) => {
       if (e.type === 'pushed') seen.set(e.file.id, { encrypted: e.encrypted, saveNumber: e.saveNumber ?? 0 });

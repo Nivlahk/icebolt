@@ -1658,10 +1658,11 @@ console.log('Forged and altered files');
       const until = async (f) => { for (let i = 0; i < 400; i++) { const v = f(); if (v) return v; await new Promise((r) => setTimeout(r, 10)); } throw new Error('timed out'); };
       const click = async (label) => (await until(() => [...w.document.querySelectorAll('dialog button')].find((b) => b.textContent === label))).click();
       const errors = [];
-      const start = async () => {
+      const start = async (extra = {}) => {
         const mount = w.document.createElement('div');
         w.document.body.append(mount);
-        const app = createIceboltApp({ appId: 'demo-app', appName: 'Demo', clientId: '123-abc.apps.googleusercontent.com', open: (d) => clientFor(d), schemaMeta: {}, sqlite: async () => SQL, mount, onReady() {}, notify: (m, k) => errors.push([k, m]) });
+        const app = createIceboltApp({ appId: 'demo-app', appName: 'Demo', clientId: '123-abc.apps.googleusercontent.com', open: (d) => clientFor(d), schemaMeta: {}, sqlite: async () => SQL, mount, onReady() {}, notify: (m, k) => errors.push([k, m]), ...extra });
+        app.mount = mount;
         await app.ready;
         return app;
       };
@@ -1697,6 +1698,41 @@ console.log('Forged and altered files');
       const last = await start();
       assert.equal(await last.connect(), false);
       assert.ok(errors.some(([k, m]) => k === 'error' && /trigger named "evil"/.test(m)), JSON.stringify(errors));
+
+      // An app that requires encryption: a file saved plain earlier is encrypted on the next open.
+      const fill = async () => {
+        const inputs = await until(() => { const l = [...w.document.querySelectorAll('dialog input')]; return l.length === 2 ? l : null; });
+        for (const i of inputs) i.value = PASS;
+        assert.ok(![...w.document.querySelectorAll('dialog button')].some((b) => b.textContent === 'Plain file'), 'no plain-file choice');
+        await click('Encrypt');
+      };
+      const head = () => Buffer.from(primary(drive).content).subarray(0, 4).toString();
+      primary(drive).content = newer;
+      const strict = await start({ requireEncryption: true });
+      const declined = strict.connect();
+      await click('Cancel');
+      assert.equal(await declined, false);
+      assert.deepEqual(primary(drive).content, newer, 'declining changes nothing');
+      const converted = strict.connect();
+      await fill();
+      assert.equal(await converted, true, JSON.stringify(errors));
+      assert.equal(strict.client.table('projects').select().at(-1).name, 'newer');
+      assert.equal(strict.mount.querySelectorAll('.icebolt-storage-settings input').length, 0, 'no switches that could expose the data');
+      assert.ok(strict.mount.querySelector('.icebolt-storage-settings'));
+      await until(() => head() === 'ICEB');
+      await strict.disconnect();
+      assert.equal(primary(drive).revisions.length, 1, 'readable versions are gone from Drive history');
+
+      // A brand-new library asks only for a passphrase.
+      primary(drive).trashed = true;
+      const fresh = await start({ requireEncryption: true });
+      const first = fresh.connect();
+      await fill();
+      assert.equal(await first, true, JSON.stringify(errors));
+      await until(() => primary(drive));
+      assert.equal(head(), 'ICEB');
+      writeStorageSettings(fresh.client, { encryption: 'none', readableExport: 'none' });
+      await assert.rejects(() => buildPushPayload(fresh.client, { requireEncryption: true, getEncryptionKey: () => PASS, schemaMeta: {} }), /only saves encrypted/);
     } finally {
       for (const [k, d] of Object.entries(saved)) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k];
       w.close();
